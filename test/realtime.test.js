@@ -156,3 +156,34 @@ test('OpenAPI docs are served at /docs', async () => {
   }
   await env.app.close();
 });
+
+test('demo UI: /app is served and the one-click flow works through the mock payment provider', async () => {
+  const env = await boot({}, { riders: 0, restaurants: 0, customers: 0 });
+  const page = await env.app.inject({ method: 'GET', url: '/app' });
+  assert.equal(page.statusCode, 200);
+  assert.match(page.headers['content-type'], /text\/html/);
+  assert.match(page.body, /Run full demo/);
+
+  const login = async (email, password) => (await env.call('POST', '/api/auth/login', null, { email, password })).body;
+  const cust = await login('customer@tomato.test', 'customer123');
+  const rest = await login('restaurant@tomato.test', 'restaurant123');
+  const rider = await login('rider@tomato.test', 'rider123');
+
+  await env.call('POST', `/api/riders/${rider.user.id}/location`, rider.token, { lat: rest.user.lat + 0.0013, lng: rest.user.lng });
+  const o = (await env.call('POST', '/api/orders', cust.token, { restaurant_id: rest.user.id, items: [{ name: 'Thali', price: 150, quantity: 2 }] }, { 'Idempotency-Key': 'ui-1' })).body;
+  assert.equal((await env.call('POST', `/api/orders/${o.id}/status`, rest.token, { status: 'ACCEPTED' })).status, 409);
+  const paid = await env.call('POST', `/api/dev/orders/${o.id}/pay`, cust.token);
+  assert.equal(paid.status, 200); assert.equal(paid.body.payment_status, 'PAID');
+  assert.equal((await env.call('POST', `/api/orders/${o.id}/status`, rest.token, { status: 'ACCEPTED' })).status, 200);
+  assert.equal((await env.call('POST', `/api/orders/${o.id}/status`, rest.token, { status: 'READY' })).status, 200);
+  const offer = await until(async () => (await env.call('GET', `/api/riders/${rider.user.id}/offers`, rider.token)).body.offers[0]);
+  assert.equal((await env.call('POST', `/api/riders/${rider.user.id}/offers/${offer.offer_id}/accept`, rider.token)).status, 200);
+  assert.equal((await env.call('POST', `/api/orders/${o.id}/status`, rider.token, { status: 'PICKED_UP' })).status, 200);
+  assert.equal((await env.call('POST', `/api/orders/${o.id}/status`, rider.token, { status: 'DELIVERED' })).body.status, 'DELIVERED');
+  await env.app.close();
+
+  const off = await boot({ enableEval: false }, { riders: 0, restaurants: 0, customers: 0 });
+  const c2 = (await off.call('POST', '/api/auth/login', null, { email: 'customer@tomato.test', password: 'customer123' })).body;
+  assert.equal((await off.call('POST', '/api/dev/orders/x/pay', c2.token)).status, 404); // disabled in production
+  await off.app.close();
+});

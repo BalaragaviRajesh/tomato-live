@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato Live - demo console</title>
+<style>
+  :root { --red:#e23744; --ink:#1c1c1c; --mute:#6b7280; --bg:#f6f6f7; --line:#e5e7eb; --ok:#16a34a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, Segoe UI, Arial, sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--red); color:#fff; padding:14px 20px; }
+  header h1 { margin:0; font-size:20px; } header small { opacity:.9; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:14px; }
+  .card h2 { margin:0 0 8px; font-size:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:14px; }
+  button { background:var(--red); color:#fff; border:0; border-radius:6px; padding:7px 12px; font-size:14px; cursor:pointer; margin:2px 2px 2px 0; }
+  button.alt { background:#fff; color:var(--ink); border:1px solid var(--line); }
+  button.big { font-size:17px; padding:12px 20px; }
+  button:disabled { opacity:.5; cursor:default; }
+  input, select { padding:6px 8px; border:1px solid var(--line); border-radius:6px; font-size:14px; max-width:100%; }
+  label { font-size:13px; color:var(--mute); display:block; margin-top:6px; }
+  pre { background:#111827; color:#d1fae5; padding:10px; border-radius:8px; font-size:12.5px; max-height:260px; overflow:auto; white-space:pre-wrap; margin:8px 0 0; }
+  .row { border-top:1px solid var(--line); padding:7px 0; font-size:14px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:99px; background:#eef2ff; color:#3730a3; font-size:12px; font-weight:600; }
+  .badge.DELIVERED { background:#dcfce7; color:#166534; } .badge.CANCELLED { background:#fee2e2; color:#991b1b; }
+  .badge.READY, .badge.PICKED_UP { background:#fef3c7; color:#92400e; }
+  .muted { color:var(--mute); font-size:13px; }
+  #track { display:none; margin-top:10px; padding:10px; border:2px solid var(--red); border-radius:8px; }
+  #track .eta { font-size:28px; font-weight:700; color:var(--red); }
+  .who { font-size:13px; margin-bottom:6px; }
+</style>
+</head>
+<body>
+<header><h1>Tomato Live <small>demo console</small></h1></header>
+<main>
+
+<div class="card">
+  <h2>1. One-click demo</h2>
+  <div class="muted">Places an order, pays it (mock provider), lets the restaurant accept it, dispatches it to the rider, and delivers it, showing live tracking.</div>
+  <button class="big" id="runDemo" onclick="runDemo()">&#9654; Run full demo</button>
+  <div id="track"></div>
+  <pre id="log">Click the button. Steps will appear here.</pre>
+</div>
+
+<div class="card">
+  <h2>2. Log in as a role (for the manual pages below)</h2>
+  <button class="alt" onclick="login('customer')">Customer</button>
+  <button class="alt" onclick="login('restaurant')">Restaurant</button>
+  <button class="alt" onclick="login('rider')">Rider</button>
+  <button class="alt" onclick="login('admin')">Admin</button>
+  <div class="muted" id="loggedIn">Not logged in.</div>
+</div>
+
+<div class="grid">
+  <div class="card" id="pCustomer">
+    <h2>Customer</h2>
+    <label>Restaurant</label><select id="cRest"></select>
+    <label>Item / price / quantity</label>
+    <input id="cName" value="Thali" size="10"> <input id="cPrice" type="number" value="150" style="width:80px"> <input id="cQty" type="number" value="2" style="width:60px">
+    <div><button onclick="placeOrder()">Place order</button></div>
+    <div id="cOrders"></div>
+    <label>Ask support</label>
+    <input id="cAsk" value="where is my order?" size="26"> <button class="alt" onclick="ask()">Ask</button>
+    <div id="cAnswer" class="muted"></div>
+  </div>
+
+  <div class="card" id="pRestaurant">
+    <h2>Restaurant</h2>
+    <div class="muted">Orders can only be accepted after payment.</div>
+    <div id="rOrders"></div>
+  </div>
+
+  <div class="card" id="pRider">
+    <h2>Rider</h2>
+    <label><input type="checkbox" id="rShare" onchange="toggleShare()"> Share my location every 5 s (needed to receive offers)</label>
+    <div class="muted" id="rPos"></div>
+    <h2 style="margin-top:10px">Offers</h2><div id="rOffers"></div>
+    <h2 style="margin-top:10px">My deliveries</h2><div id="rMine"></div>
+  </div>
+
+  <div class="card" id="pAdmin">
+    <h2>Admin</h2>
+    <button class="alt" onclick="adminCall('/api/admin/stats')">Stats</button>
+    <button class="alt" onclick="adminCall('/api/admin/delays')">Delays</button>
+    <button class="alt" onclick="adminCall('/api/admin/invariants')">Safety check</button>
+    <pre id="aOut">Log in as Admin first.</pre>
+  </div>
+</div>
+
+<div class="card muted">API docs: <a href="/docs">/docs</a> &middot; Health: <a href="/health">/health</a></div>
+</main>
+
+<script>
+const S = { tokens: {}, users: {}, es: null, shareTimer: null, rider: null };
+const CRED = { customer: ['customer@tomato.test', 'customer123'], restaurant: ['restaurant@tomato.test', 'restaurant123'], rider: ['rider@tomato.test', 'rider123'], admin: ['admin@tomato.test', 'admin123'] };
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+async function api(method, path, role, body, headers = {}) {
+  const h = { 'content-type': 'application/json', ...headers };
+  if (role && S.tokens[role]) h.authorization = 'Bearer ' + S.tokens[role];
+  const r = await fetch(path, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) });
+  let json = null; try { json = await r.json(); } catch (e) {}
+  return { status: r.status, ok: r.ok, json };
+}
+const errText = (r) => (r.json && r.json.error ? r.json.error.code + ': ' + r.json.error.message : 'HTTP ' + r.status);
+
+async function login(role) {
+  let [email, password] = CRED[role];
+  let r = await api('POST', '/api/auth/login', null, { email, password });
+  if (!r.ok && role === 'admin') {
+    password = prompt('Admin password (ADMIN_PASSWORD of this server):') || '';
+    r = await api('POST', '/api/auth/login', null, { email, password });
+  }
+  if (!r.ok) { alert('Login failed: ' + errText(r)); return false; }
+  S.tokens[role] = r.json.token; S.users[role] = r.json.user;
+  $('loggedIn').textContent = 'Logged in: ' + Object.keys(S.tokens).join(', ');
+  if (role === 'customer') loadRestaurants();
+  if (role === 'rider') { S.rider = { lat: r.json.user.lat, lng: r.json.user.lng }; showPos(); }
+  refresh();
+  return true;
+}
+
+// ---------------------------------------------------------------- one-click demo
+function log(msg) { const el = $('log'); el.textContent += '\n' + new Date().toLocaleTimeString() + '  ' + msg; el.scrollTop = el.scrollHeight; }
+
+function showTrack(d) {
+  const t = $('track'); t.style.display = 'block';
+  const eta = d.eta_seconds > 0 ? Math.max(1, Math.round(d.eta_seconds / 60)) + ' min' : (d.status === 'DELIVERED' ? 'Delivered' : '-');
+  const rl = d.rider_location ? 'Rider at ' + d.rider_location.lat.toFixed(5) + ', ' + d.rider_location.lng.toFixed(5) : 'No rider position yet';
+  t.innerHTML = '<div class="muted">LIVE TRACKING</div><span class="badge ' + esc(d.status) + '">' + esc(d.status) + '</span> <span class="muted">payment: ' + esc(d.payment_status || '') + '</span>' +
+    '<div class="eta">ETA ' + eta + '</div><div class="muted">' + esc(rl) + '</div>';
+}
+function startTracking(orderId, token) {
+  if (S.es) S.es.close();
+  S.es = new EventSource('/api/orders/' + orderId + '/track?token=' + encodeURIComponent(token));
+  let last = {};
+  const on = (e) => { try { last = { ...last, ...JSON.parse(e.data) }; showTrack(last); } catch (x) {} };
+  ['snapshot', 'status', 'location'].forEach((n) => S.es.addEventListener(n, on));
+}
+
+async function runDemo() {
+  const btn = $('runDemo'); btn.disabled = true; $('log').textContent = 'Starting...';
+  try {
+    for (const role of ['customer', 'restaurant', 'rider']) { if (!(await login(role))) throw new Error('login ' + role); }
+    log('Logged in as customer, restaurant, rider.');
+    const rest = S.users.restaurant, rider = S.users.rider;
+
+    let r = await api('POST', '/api/riders/' + rider.id + '/location', 'rider', { lat: rest.lat + 0.0013, lng: rest.lng });
+    log('Rider is online, about 150 m from the restaurant (' + r.status + ').');
+
+    r = await api('POST', '/api/orders', 'customer', { restaurant_id: rest.id, items: [{ name: 'Thali', price: 150, quantity: 2 }] }, { 'Idempotency-Key': 'ui-' + Date.now() });
+    if (r.status !== 201) throw new Error('place order: ' + errText(r));
+    const order = r.json; log('Order placed: ' + order.id.slice(0, 8) + '  status ' + order.status + '  total ' + order.total);
+    startTracking(order.id, S.tokens.customer);
+
+    r = await api('POST', '/api/orders/' + order.id + '/status', 'restaurant', { status: 'ACCEPTED' });
+    log('Restaurant tries to accept BEFORE payment -> ' + r.status + ' ' + (r.json.error ? r.json.error.code : '') + '  (expected: blocked)');
+
+    r = await api('POST', '/api/dev/orders/' + order.id + '/pay', 'customer');
+    if (!r.ok) throw new Error('pay: ' + errText(r) + ' (is the server started with ENABLE_EVAL=true?)');
+    log('Mock payment provider sent a signed webhook -> payment_status ' + r.json.payment_status);
+
+    await sleep(800);
+    r = await api('POST', '/api/orders/' + order.id + '/status', 'restaurant', { status: 'ACCEPTED' });
+    log('Restaurant accepts -> ' + r.status + ' ' + (r.json.status || errText(r)));
+    await sleep(1200);
+    r = await api('POST', '/api/orders/' + order.id + '/status', 'restaurant', { status: 'READY' });
+    log('Food ready -> ' + r.status + ' ' + (r.json.status || errText(r)) + '. Dispatch worker now looks for the nearest rider...');
+
+    let offer = null;
+    for (let i = 0; i < 30 && !offer; i++) {
+      await sleep(500);
+      const o = await api('GET', '/api/riders/' + rider.id + '/offers', 'rider');
+      offer = (o.json.offers || []).find((x) => x.order_id === order.id);
+    }
+    if (!offer) throw new Error('rider never got an offer');
+    log('Rider received an offer (' + Math.round(offer.distance_m) + ' m away, ' + Math.round(offer.expires_in_ms / 1000) + ' s to accept).');
+    r = await api('POST', '/api/riders/' + rider.id + '/offers/' + offer.offer_id + '/accept', 'rider');
+    log('Rider accepts -> ' + r.status);
+
+    r = await api('POST', '/api/orders/' + order.id + '/status', 'rider', { status: 'PICKED_UP' });
+    log('Picked up -> ' + r.status + ' ' + (r.json.status || errText(r)));
+    const to = order.delivery;
+    for (let i = 1; i <= 6; i++) {
+      await sleep(1200);
+      const lat = rest.lat + (to.lat - rest.lat) * (i / 6), lng = rest.lng + (to.lng - rest.lng) * (i / 6);
+      await api('POST', '/api/riders/' + rider.id + '/location', 'rider', { lat, lng });
+      log('Rider moving... ' + i + '/6 (watch the ETA above)');
+    }
+    r = await api('POST', '/api/orders/' + order.id + '/status', 'rider', { status: 'DELIVERED' });
+    log('DELIVERED -> ' + r.status + '. Done.');
+  } catch (e) { log('STOPPED: ' + e.message); }
+  btn.disabled = false; refresh();
+}
+
+// ---------------------------------------------------------------- manual pages
+function badge(s) { return '<span class="badge ' + esc(s) + '">' + esc(s) + '</span>'; }
+function orderLine(o, buttons) {
+  return '<div class="row"><b>' + esc(o.id.slice(0, 8)) + '</b> ' + badge(o.status) + ' total ' + esc(o.total) + ' <span class="muted">pay: ' + esc(o.payment_status) + (o.eta_seconds > 0 ? ' - ETA ' + Math.round(o.eta_seconds / 60) + ' min' : '') + '</span><div>' + buttons + '</div></div>';
+}
+async function setStatus(role, id, status) { const r = await api('POST', '/api/orders/' + id + '/status', role, { status }); if (!r.ok) alert(errText(r)); refresh(); }
+async function payOrder(id) { const r = await api('POST', '/api/dev/orders/' + id + '/pay', 'customer'); if (!r.ok) alert(errText(r)); refresh(); }
+function trackOrder(id) { startTracking(id, S.tokens.customer); window.scrollTo(0, 0); }
+
+async function loadRestaurants() {
+  const r = await api('GET', '/api/restaurants', 'customer'); if (!r.ok) return;
+  $('cRest').innerHTML = r.json.restaurants.map((x) => '<option value="' + esc(x.id) + '">' + esc(x.name) + '</option>').join('');
+}
+async function placeOrder() {
+  if (!S.tokens.customer) return alert('Log in as Customer first');
+  const body = { restaurant_id: $('cRest').value, items: [{ name: $('cName').value, price: Number($('cPrice').value), quantity: Number($('cQty').value) }] };
+  const r = await api('POST', '/api/orders', 'customer', body, { 'Idempotency-Key': 'ui-' + Date.now() + '-' + Math.random().toString(36).slice(2) });
+  if (!r.ok) alert(errText(r)); refresh();
+}
+async function ask() {
+  const r = await api('POST', '/api/support/ask', 'customer', { question: $('cAsk').value });
+  $('cAnswer').textContent = r.ok ? r.json.answer + '   [tools used: ' + r.json.tool_calls.map((t) => t.name).join(', ') + ']' : errText(r);
+}
+async function adminCall(path) { const r = await api('GET', path, 'admin'); $('aOut').textContent = JSON.stringify(r.json, null, 2); }
+
+function showPos() { $('rPos').textContent = S.rider ? 'Position: ' + S.rider.lat.toFixed(5) + ', ' + S.rider.lng.toFixed(5) : ''; }
+function toggleShare() {
+  if (!S.tokens.rider) { $('rShare').checked = false; return alert('Log in as Rider first'); }
+  clearInterval(S.shareTimer);
+  if (!$('rShare').checked) return;
+  const ping = () => api('POST', '/api/riders/' + S.users.rider.id + '/location', 'rider', S.rider);
+  ping(); S.shareTimer = setInterval(ping, 5000);
+}
+
+async function refresh() {
+  if (S.tokens.customer) {
+    const r = await api('GET', '/api/orders', 'customer');
+    if (r.ok) $('cOrders').innerHTML = r.json.orders.slice(0, 5).map((o) => orderLine(o,
+      (o.payment_status !== 'PAID' && o.status === 'PLACED' ? '<button onclick="payOrder(\'' + o.id + '\')">Pay (mock)</button>' : '') +
+      (['PLACED', 'ACCEPTED'].includes(o.status) ? '<button class="alt" onclick="setStatus(\'customer\',\'' + o.id + '\',\'CANCELLED\')">Cancel</button>' : '') +
+      '<button class="alt" onclick="trackOrder(\'' + o.id + '\')">Track live</button>')).join('') || '<div class="muted">No orders yet.</div>';
+  }
+  if (S.tokens.restaurant) {
+    const r = await api('GET', '/api/orders', 'restaurant');
+    if (r.ok) $('rOrders').innerHTML = r.json.orders.slice(0, 8).map((o) => orderLine(o,
+      (o.status === 'PLACED' ? '<button onclick="setStatus(\'restaurant\',\'' + o.id + '\',\'ACCEPTED\')">Accept</button>' : '') +
+      (o.status === 'ACCEPTED' ? '<button onclick="setStatus(\'restaurant\',\'' + o.id + '\',\'READY\')">Food ready</button>' : ''))).join('') || '<div class="muted">No orders.</div>';
+  }
+  if (S.tokens.rider) {
+    const id = S.users.rider.id;
+    const f = await api('GET', '/api/riders/' + id + '/offers', 'rider');
+    if (f.ok) $('rOffers').innerHTML = f.json.offers.map((x) => '<div class="row">Order ' + esc(x.order_id.slice(0, 8)) + ' - ' + Math.round(x.distance_m) + ' m - ' + Math.round(x.expires_in_ms / 1000) + ' s left <button onclick="acceptOffer(\'' + x.offer_id + '\')">Accept</button></div>').join('') || '<div class="muted">No offers (tick "Share my location", then mark an order Food ready).</div>';
+    const m = await api('GET', '/api/orders', 'rider');
+    if (m.ok) $('rMine').innerHTML = m.json.orders.filter((o) => ['READY', 'PICKED_UP'].includes(o.status)).map((o) => orderLine(o,
+      (o.status === 'READY' ? '<button onclick="setStatus(\'rider\',\'' + o.id + '\',\'PICKED_UP\')">Picked up</button>' : '') +
+      (o.status === 'PICKED_UP' ? '<button onclick="setStatus(\'rider\',\'' + o.id + '\',\'DELIVERED\')">Delivered</button>' : ''))).join('') || '<div class="muted">Nothing to deliver.</div>';
+  }
+}
+async function acceptOffer(offerId) { const r = await api('POST', '/api/riders/' + S.users.rider.id + '/offers/' + offerId + '/accept', 'rider'); if (!r.ok) alert(errText(r)); refresh(); }
+setInterval(() => { if (Object.keys(S.tokens).length) refresh(); }, 2000);
+</script>
+</body>
+</html>

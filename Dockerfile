@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 COPY src ./src
+COPY public ./public
 COPY scripts ./scripts
 ENV NODE_ENV=production PORT=3000 DB_PATH=/data/tomato.db
 VOLUME /data

@@ -1,6 +1,10 @@
 'use strict';
 const { AppError, bad, forbidden, notFound } = require('./errors');
 const { point, STATUSES } = require('./orders');
+const { sign } = require('./payments');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
 const sec = [{ bearerAuth: [] }];
 const idParam = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] };
@@ -11,6 +15,10 @@ function registerRoutes(app, ctx) {
 
   app.get('/health', { schema: { hide: true } }, async () => ({ ok: true, time: new Date(ctx.clock.now()).toISOString() }));
   app.get('/', { schema: { hide: true } }, async () => ({ name: 'Tomato Live', docs: '/docs', health: '/health' }));
+
+  // ---------------------------------------------------------------- demo UI
+  const appHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.html'), 'utf8');
+  app.get('/app', { schema: { hide: true } }, async (req, reply) => reply.type('text/html; charset=utf-8').send(appHtml));
 
   // ---------------------------------------------------------------- auth
   app.post('/api/auth/register', {
@@ -132,6 +140,19 @@ function registerRoutes(app, ctx) {
   }, async (req, reply) => {
     const out = ctx.payments.handleWebhook(req.rawBody || Buffer.alloc(0), req.headers['x-signature']);
     return reply.code(out.status).send(out.body);
+  });
+
+  // Mock payment provider for the demo UI: builds and signs a payment.succeeded webhook for the order and
+  // pushes it through the real webhook handler (so signature check and idempotency are exercised).
+  app.post('/api/dev/orders/:id/pay', {
+    preHandler: auth(['customer', 'admin']),
+    schema: { tags: ['payments'], security: sec, params: idParam, summary: 'Mock provider: send a signed payment.succeeded webhook for this order (needs ENABLE_EVAL=true)' },
+  }, async (req) => {
+    if (!ctx.config.enableEval) throw new AppError(404, 'NOT_FOUND', 'Route not found');
+    const o = ctx.orders.getForUser(req.user, req.params.id);
+    const raw = Buffer.from(JSON.stringify({ id: `evt_${crypto.randomUUID()}`, type: 'payment.succeeded', data: { order_id: o.id, amount: o.total } }));
+    const t = Math.floor(ctx.clock.now() / 1000);
+    return ctx.payments.handleWebhook(raw, `t=${t},v1=${sign(ctx.config.webhookSecret, t, raw)}`).body;
   });
 
   // ---------------------------------------------------------------- AI support

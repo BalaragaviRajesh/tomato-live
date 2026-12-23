@@ -3,6 +3,7 @@
 Order API, an async dispatch worker driven by a durable queue, rider location ingestion, SSE live tracking with ETA,
 signed payment webhooks and an AI support endpoint. Node.js 22, Fastify, SQLite (built-in `node:sqlite`). No external services.
 
+- **Demo console (one-click flow, live tracking, simple pages per role): `/app`**
 - API docs (OpenAPI / Swagger UI): `/docs` – raw spec at `/docs/json`
 - Architecture, data model, trade-offs and the walkthrough answers: [ARCHITECTURE.md](ARCHITECTURE.md)
 
@@ -12,7 +13,7 @@ signed payment webhooks and an AI support endpoint. Node.js 22, Fastify, SQLite 
 npm install
 cp .env.example .env            # then export the variables, or just:
 ENABLE_EVAL=true npm start      # http://localhost:3000  (docs at /docs)
-npm test                        # 22 tests, ~15 s
+npm test                        # 23 tests, ~15 s
 ```
 
 Docker: `docker build -t tomato-live . && docker run -p 3000:3000 -e ENABLE_EVAL=true -e JWT_SECRET=... -v tomato-data:/data tomato-live`
@@ -54,6 +55,7 @@ New users: `POST /api/auth/register` (customer, restaurant – needs `lat`,`lng`
 | `POST /api/support/ask` | any role | `{question, order_id?}` |
 | `GET /api/admin/delays` · `/api/admin/invariants` · `/api/admin/stats` · `POST /api/admin/orders/:id/redispatch` | admin | ops views |
 | `POST /api/eval/actors` | test hook | only with `ENABLE_EVAL=true` |
+| `POST /api/dev/orders/:id/pay` | customer / admin | mock payment provider for the demo console: sends a correctly signed webhook (only with `ENABLE_EVAL=true`) |
 
 Statuses: `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`. `CANCELLED` is allowed from `PLACED`/`ACCEPTED` (customer, restaurant, admin) and `READY` (admin only).
 Error format everywhere: `{"error":{"code","message","details?","request_id"}}`.
